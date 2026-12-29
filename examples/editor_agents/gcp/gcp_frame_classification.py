@@ -45,8 +45,9 @@ def agent(
     frame = Frame(frame_data.frame, content=content)
     # Analyzing with Claude: The frame image is then sent to the Claude AI model for analysis
     message = anthropic_client.messages.create(
-        model="claude-3-5-sonnet-20241022",
-        max_tokens=1024,
+        model="claude-sonnet-5-5",
+        max_tokens=16000,
+        output_config={"effort": "low"},
         system=system_prompt,
         messages=[
             {
@@ -55,9 +56,11 @@ def agent(
             }
         ],
     )
+    # Current Claude models can return thinking blocks before the answer, so keep only the text.
+    text = "".join(b.text for b in message.content if b.type == "text")
     try:
         # Parsing Classifications: Claude's response is parsed and transformed into structured classification instances using the predefined data model
-        classifications = data_model(message.content[0].text)
+        classifications = data_model(text)
         for clf in classifications:
             clf.set_for_frames(frame_data.frame, confidence=0.5, manual_annotation=False)
             lr.add_classification_instance(clf)
@@ -65,7 +68,7 @@ def agent(
         import traceback
 
         traceback.print_exc()
-        print(f"Response from model: {message.content[0].text}")
+        print(f"Response from model: {text}")
 
     # Saving Results: The new classifications are added to the active label row, and the updated results are saved within the Project.
     lr.save()
