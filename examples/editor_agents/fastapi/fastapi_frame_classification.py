@@ -60,8 +60,9 @@ async def classify_frame(
 
     # Sends the frame image to Claude for analysis.
     message = anthropic_client.messages.create(
-        model="claude-3-5-sonnet-20241022",
-        max_tokens=1024,
+        model="claude-sonnet-5-5",
+        max_tokens=16000,
+        output_config={"effort": "low"},
         system=system_prompt,
         messages=[
             {
@@ -70,9 +71,11 @@ async def classify_frame(
             }
         ],
     )
+    # Current Claude models can return thinking blocks before the answer, so keep only the text.
+    text = "".join(b.text for b in message.content if b.type == "text")
     try:
         # Parses Claude's response into classification instances.
-        classifications = data_model(message.content[0].text)
+        classifications = data_model(text)
         for clf in classifications:
             clf.set_for_frames(frame_data.frame, confidence=0.5, manual_annotation=False)
             # Adds classifications to the label row
@@ -81,7 +84,7 @@ async def classify_frame(
         import traceback
 
         traceback.print_exc()
-        print(f"Response from model: {message.content[0].text}")
+        print(f"Response from model: {text}")
 
     # Saves the updated data.
     lr.save()

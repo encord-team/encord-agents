@@ -52,8 +52,9 @@ def agent(
     changes = False
     for crop in crops:
         message = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
-            max_tokens=1024,
+            model="claude-sonnet-5-5",
+            max_tokens=16000,
+            output_config={"effort": "low"},
             system=system_prompt,
             messages=[
                 {
@@ -64,8 +65,10 @@ def agent(
         )
 
         # 7. Parse Claude's message using the `data_model`.
+        # Current Claude models can return thinking blocks before the answer, so keep only the text.
+        text = "".join(b.text for b in message.content if b.type == "text")
         try:
-            instance = data_model(message.content[0].text)
+            instance = data_model(text)
 
             coordinates = crop.instance.get_annotation(frame=frame_data.frame).coordinates
             instance.set_for_frames(
@@ -81,7 +84,7 @@ def agent(
             import traceback
 
             traceback.print_exc()
-            print(f"Response from model: {message.content[0].text}")
+            print(f"Response from model: {text}")
 
     # 8. Save the labels with Encord.
     if changes:

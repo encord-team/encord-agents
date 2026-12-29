@@ -62,8 +62,9 @@ async def classify_objects(
         # 5. Call Claude with Image Crops.
         # Sending each crop image to Claude for analysis.
         message = anthropic_client.messages.create(
-            model="claude-3-haiku-20240307",
-            max_tokens=1024,
+            model="claude-haiku-5-5",
+            max_tokens=16000,
+            output_config={"effort": "low"},
             system=system_prompt,
             messages=[
                 {
@@ -74,9 +75,11 @@ async def classify_objects(
         )
 
         # 6. Parse Claude's Response and Update Labels.
+        # Current Claude models can return thinking blocks before the answer, so keep only the text.
+        text = "".join(b.text for b in message.content if b.type == "text")
         try:
             # Parsing Claude's response into an updated object instance.
-            instance = data_model(message.content[0].text)
+            instance = data_model(text)
 
             coordinates = crop.instance.get_annotation(frame=frame_data.frame).coordinates
             instance.set_for_frames(
@@ -93,7 +96,7 @@ async def classify_objects(
             import traceback
 
             traceback.print_exc()
-            print(f"Response from model: {message.content[0].text}")
+            print(f"Response from model: {text}")
 
     # 7. Save Labels.
     if changes:
