@@ -38,6 +38,32 @@ def safe_key(unsafe: str) -> str:
     return res
 
 
+def unique_keys(keys: list[str], allow_empty: bool = True) -> list[str]:
+    """
+    Make keys usable as distinct pydantic field names.
+
+    The first occurrence of a key is kept as is, so names that worked before keep their field name.
+    Repeated keys get a `_2`, `_3`, ... suffix. Keys that start with an underscore (which pydantic
+    refuses) and repeated empty keys are prefixed with `option`, as is every empty key when
+    `allow_empty` is False (enum member names cannot be empty).
+    """
+    taken = set(keys)
+    used: set[str] = set()
+    result = []
+    for key in keys:
+        if (key or allow_empty) and not key.startswith("_") and key not in used:
+            new_key = key
+        else:
+            base = f"option{key}" if not key or key.startswith("_") else key
+            new_key, i = base, 1
+            while new_key in taken or new_key in used:
+                i += 1
+                new_key = f"{base}_{i}"
+        used.add(new_key)
+        result.append(new_key)
+    return result
+
+
 # === Pydantic Dynamic models === #
 class GenericFieldModel(BaseModel):
     feature_node_hash: str = Field()
@@ -93,6 +119,7 @@ def create_checkbox_field(
     attr: ChecklistAttribute,
 ) -> TypeFieldDefinition:
     options = [o for o in attr.options]  # shallow copy here.
+    keys = unique_keys([safe_key(o.value) for o in options])
     ChecklistModel = create_model(
         f"{safe_str_camel(attr.title)}ChecklistModel",
         __base__=GenericFieldModel,
@@ -101,16 +128,16 @@ def create_checkbox_field(
             Field(description="UUID for discrimination. Must be included in json as is."),
         ),  # type: ignore
         **{
-            safe_key(o.value): (
+            key: (
                 bool,
                 Field(description=f"Is '{o.title}' applicable or not?"),
             )
-            for o in options
+            for key, o in zip(keys, options)
         },  # type: ignore
     )
 
     def set_answer(self, instance: ClassificationInstance) -> None:
-        choices = [o for o, a in zip([None] + options, vars(self).values()) if a and o]
+        choices = [o for key, o in zip(keys, options) if getattr(self, key)]
         instance.set_answer(choices, attribute=attr)
 
     ChecklistModel.set_answer = set_answer
@@ -133,18 +160,19 @@ def create_radio_field(
     option_lookup: dict[Any, NestableOption] = {}
     if is_flat:
         legal_objects = [o for o in options if not o.attributes]
+        keys = unique_keys([safe_key(o.value) for o in legal_objects], allow_empty=False)
         FlatOptionModel = Enum(  # < becomes radio model
             f"{safe_str_camel(attr.title)}RadioEnum",
-            {safe_key(o.value): o.title for o in legal_objects},
+            {key: o.title for key, o in zip(keys, legal_objects)},
         )
         options_union = FlatOptionModel
         option_lookup.update(
-            {FlatOptionModel.__members__[safe_key(o.value)]: o for o in legal_objects}  # type: ignore
+            {FlatOptionModel.__members__[key]: o for key, o in zip(keys, legal_objects)}  # type: ignore
         )  # type: ignore
     else:
         for option in options:
             if option.attributes:
-                fields = dict([construct_fields(attr) for attr in option.attributes])
+                fields = construct_unique_fields(option.attributes)
 
                 def set_nested_answer(self, ins):
                     for attr_key, attr_val in vars(self).items():
@@ -181,7 +209,7 @@ def create_radio_field(
             Literal[attr.feature_node_hash],
             Field(description="UUID for discrimination. Must be included in json as is."),
         ),  # type: ignore
-        is_flat=is_flat,
+        is_flat=(ClassVar[bool], is_flat),
         **{
             "choice": (
                 options_union,
@@ -221,6 +249,11 @@ def construct_fields(attr: Attribute) -> tuple[str, TypeFieldDefinition]:
     return field_name, field
 
 
+def construct_unique_fields(attrs: list[Attribute]) -> dict[str, TypeFieldDefinition]:
+    names, fields = zip(*[construct_fields(attr) for attr in attrs]) if attrs else ((), ())
+    return dict(zip(unique_keys(list(names)), fields))
+
+
 def create_objects_model(
     objects: list[Object],
 ) -> BaseModel:
@@ -230,18 +263,19 @@ def create_objects_model(
     object_lookup: dict[Any, Object] = {}
     if is_flat:
         legal_objects = [o for o in objects if not o.attributes]
+        keys = unique_keys([safe_key(o.title) for o in legal_objects], allow_empty=False)
         FlatOptionModel = Enum(  # < becomes radio model
             "ObjectEnumOptions",
-            {safe_key(o.title): o.title for o in legal_objects},
+            {key: o.title for key, o in zip(keys, legal_objects)},
         )
         objects_union = FlatOptionModel
         object_lookup.update(
-            {FlatOptionModel.__members__[safe_key(o.title)]: o for o in legal_objects}  # type: ignore
+            {FlatOptionModel.__members__[key]: o for key, o in zip(keys, legal_objects)}  # type: ignore
         )  # type: ignore
     else:
         for object in objects:
             if object.attributes:
-                fields = dict([construct_fields(attr) for attr in object.attributes])
+                fields = construct_unique_fields(object.attributes)
 
                 def set_nested_answer(self, ins):
                     for attr_key, attr_val in vars(self).items():
@@ -257,7 +291,7 @@ def create_objects_model(
                 def set_nested_answer(self, ins):
                     pass
 
-            fields = dict([construct_fields(attr) for attr in object.attributes])
+            fields = construct_unique_fields(object.attributes)
             NestedModel = create_model(
                 f"{safe_str_camel(object.title)}NestedModel",
                 __base__=GenericRadioModel,
@@ -369,7 +403,7 @@ class OntologyDataModel(Generic[OntologyType]):
 
         else:
             # Classifications can be build into one
-            classification_fields = dict([construct_fields(attr) for clf in _root_obj for attr in clf.attributes])
+            classification_fields = construct_unique_fields([attr for clf in _root_obj for attr in clf.attributes])
             self.DataModel: BaseModel = create_model("ClassificationModel", **classification_fields)  # type: ignore
 
     @property
