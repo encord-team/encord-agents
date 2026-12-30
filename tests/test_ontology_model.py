@@ -1,10 +1,13 @@
+import json
+
+import pytest
 from encord.objects.attributes import ChecklistAttribute, RadioAttribute, TextAttribute
 from encord.objects.common import Shape
 from encord.objects.ontology_object import Object
 from encord.objects.ontology_object_instance import ObjectInstance
 from encord.objects.ontology_structure import OntologyStructure
 
-from encord_agents.core.ontology import OntologyDataModel
+from encord_agents.core.ontology import OntologyDataModel, safe_str
 
 uids = [
     "aaaaaaaa",
@@ -286,3 +289,90 @@ def test_just_one_nested_object() -> None:
     attr = encord_answer.ontology_item.attributes[0]
     nested_answer = encord_answer.get_answer(attr)
     assert nested_answer.label == "10 to 15"  # type: ignore
+
+
+def _checklist_keys(model: OntologyDataModel, field: str) -> dict[str, str]:
+    """Map each option title to its field name, read from the option descriptions in the schema."""
+    schema = model.model_json_schema
+    ref = schema["properties"][field]["$ref"].split("/")[-1]
+    props = schema["$defs"][ref]["properties"]
+    return {p["description"].split("'")[1]: key for key, p in props.items() if key != "feature_node_hash"}
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [["A+", "A-", "B"], ["<5", "5"], ["C", "C++"], ["> 50", "< 50"], ["+", "-"], ["_x", "x"], ["x", "x_2", "x!"]],
+)
+def test_checklist_option_names_differing_by_symbols(labels: list[str]) -> None:
+    struct = OntologyStructure()
+    clf = struct.add_classification()
+    attr = clf.add_attribute(ChecklistAttribute, name="grade")
+    for label in labels:
+        attr.add_option(label=label)
+
+    model = OntologyDataModel(clf)
+    keys = _checklist_keys(model, "grade")
+    assert sorted(keys) == sorted(labels)
+
+    for label in labels:
+        values = {k: k == keys[label] for k in keys.values()}
+        answer = {"grade": {"feature_node_hash": attr.feature_node_hash, **values}}
+        [instance] = model.validate_json(json.dumps(answer))
+        assert [o.title for o in instance.get_answer()] == [label]  # type: ignore
+
+
+@pytest.mark.parametrize("labels", [["A+", "A-", "B"], ["> 50", "< 50"], ["+", "-"], ["C", "C++"]])
+def test_flat_radio_option_names_differing_by_symbols(labels: list[str]) -> None:
+    struct = OntologyStructure()
+    clf = struct.add_classification()
+    attr = clf.add_attribute(RadioAttribute, name="grade")
+    for label in labels:
+        attr.add_option(label=label)
+
+    model = OntologyDataModel(clf)
+    for label in labels:
+        answer = {"grade": {"feature_node_hash": attr.feature_node_hash, "choice": label}}
+        [instance] = model.validate_json(json.dumps(answer))
+        assert instance.get_answer().title == label  # type: ignore
+
+
+@pytest.mark.parametrize("labels", [["A+", "A-", "B"], ["+", "-"]])
+def test_nested_radio_option_names_differing_by_symbols(labels: list[str]) -> None:
+    struct = OntologyStructure()
+    clf = struct.add_classification()
+    attr = clf.add_attribute(RadioAttribute, name="grade")
+    options = [attr.add_option(label=label) for label in labels]
+    options[0].add_nested_attribute(TextAttribute, name="why")
+
+    model = OntologyDataModel(clf)
+    for option in options[1:]:
+        choice = {"feature_node_hash": option.feature_node_hash, "title": safe_str(option.label)}
+        answer = {"grade": {"feature_node_hash": attr.feature_node_hash, "choice": choice}}
+        [instance] = model.validate_json(json.dumps(answer))
+        assert instance.get_answer().title == option.title  # type: ignore
+
+
+@pytest.mark.parametrize("names", [["A+", "A-", "B"], ["C", "C++"], ["> 50", "< 50"]])
+def test_flat_object_names_differing_by_symbols(names: list[str]) -> None:
+    struct = OntologyStructure()
+    ont_objects = [struct.add_object(name, Shape.POLYGON) for name in names]
+    model = OntologyDataModel(ont_objects)
+    for name in names:
+        assert model.validate_json(json.dumps({"choice": name})).object_name == name
+
+
+def test_classification_names_differing_by_symbols() -> None:
+    struct = OntologyStructure()
+    attrs = []
+    for name in ["Notes", "Notes?"]:
+        clf = struct.add_classification()
+        attrs.append(clf.add_attribute(TextAttribute, name=name))
+
+    model = OntologyDataModel(struct.classifications)
+    properties = model.model_json_schema["properties"]
+    assert list(properties) == ["notes", "notes_2"]
+
+    answer = {key: {"feature_node_hash": a.feature_node_hash, "value": a.name} for key, a in zip(properties, attrs)}
+    instances = model.validate_json(json.dumps(answer))
+    assert [i.get_answer() for i in instances] == ["Notes", "Notes?"]
+    assert [i.ontology_item.attributes[0].name for i in instances] == ["Notes", "Notes?"]
