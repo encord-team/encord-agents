@@ -181,7 +181,7 @@ def create_radio_field(
             Literal[attr.feature_node_hash],
             Field(description="UUID for discrimination. Must be included in json as is."),
         ),  # type: ignore
-        is_flat=is_flat,
+        is_flat=(ClassVar[bool], is_flat),
         **{
             "choice": (
                 options_union,
